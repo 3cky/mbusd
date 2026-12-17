@@ -97,23 +97,40 @@ logw(int level, char *fmt, ...)
   struct timeval tv;
 #endif
   va_list args;
-  int strsize = 0;
+  int strsize = 0, avail, n;
   static char str[INTBUFSIZE + 1] = {0}, *p;
 
   if (level > cfg.dbglvl) return;
 #ifdef HRDATE
   tt = time(NULL);
   t = localtime(&tt);
-  strsize += strftime(str, 32, "%d %b %Y %H:%M:%S ", t);
+  if (t != NULL)
+    strsize = (int)strftime(str, 32, "%d %b %Y %H:%M:%S ", t);
 #else
   (void)gettimeofday(&tv, NULL);
-  strsize += snprintf(str, 32, "%06lu:%06lu ", tv.tv_sec, tv.tv_usec);
+  n = snprintf(str, 32, "%06lu:%06lu ",
+               (unsigned long)tv.tv_sec, (unsigned long)tv.tv_usec);
+  if (n > 0)
+    strsize = (n >= 32) ? 31 : n;
 #endif
-  va_start(args, fmt);
-  p = str + strsize;
-  strsize += vsnprintf(p, INTBUFSIZE - strsize, fmt, args);
-  va_end(args);
-  strcpy(str + strsize++, "\n");
+  avail = INTBUFSIZE - strsize;
+  if (avail > 0)
+  {
+    va_start(args, fmt);
+    p = str + strsize;
+    n = vsnprintf(p, avail, fmt, args);
+    va_end(args);
+    if (n >= avail)
+      strsize = INTBUFSIZE - 1;
+    else if (n > 0)
+      strsize += n;
+  }
+  else
+  {
+    strsize = INTBUFSIZE - 1;
+  }
+  str[strsize++] = '\n';
+  str[strsize] = '\0';
   if (!isdaemon) fprintf(stderr, "%s", str);
   if (*logfullname == '\0') return;
   log_app(logfullname, str);
