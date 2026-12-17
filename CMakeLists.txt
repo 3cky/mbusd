@@ -118,6 +118,13 @@ add_test(
 )
 set_tests_properties(local_echo PROPERTIES TIMEOUT 30)
 
+# Hardware-free response bounds regression tests (Python 3 standard library only)
+add_test(
+    NAME rx_bounds
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rx_bounds.py $<TARGET_FILE:mbusd>
+)
+set_tests_properties(rx_bounds PROPERTIES TIMEOUT 30)
+
 ## Please find Packaging stuff following
 #@source http://xit0.org/2013/04/cmake-use-git-branch-and-commit-details-in-project/
 # Get the current working branch

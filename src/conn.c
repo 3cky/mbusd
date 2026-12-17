@@ -293,6 +293,31 @@ conn_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
 #endif
 
 /*
+ * Validate received RTU response bounds and CRC
+ * Parameters: MOD - ptr to tty structure
+ * Return: non-zero if response is valid, 0 otherwise
+ */
+static int
+conn_tty_resp_valid(ttydata_t *mod)
+{
+  if (mod->ptrbuf > TTY_BUFSIZE || mod->rxoffset > mod->ptrbuf)
+    return 0;
+  /* Check if there is enough data for an error response
+     and if the error flag is set in the function code */
+  if ((mod->ptrbuf - mod->rxoffset >= MB_ERR_LEN) &&
+      !(mod->txbuf[TTY_FCODE_IDX] & TTY_ERR_MASK) &&
+      (mod->rxbuf[mod->rxoffset + TTY_FCODE_IDX] & TTY_ERR_MASK))
+  {
+    /* This is an error response, set the length to
+       5 (1 + 1 + 1 + 2) = Slave Address + Function Code + Error Code + CRC */
+    mod->ptrbuf = mod->rxoffset + MB_ERR_LEN;
+  }
+  return (mod->ptrbuf - mod->rxoffset >= MB_MIN_LEN &&
+          modbus_crc_correct(mod->rxbuf + mod->rxoffset,
+                             mod->ptrbuf - mod->rxoffset));
+}
+
+/*
  * Connections serving loop
  * Parameters: none
  * Return: none
@@ -429,17 +454,7 @@ conn_loop(void)
 #ifdef DEBUG
               logw(5, "tty: response read (total %d bytes, offset %d bytes)", tty.ptrbuf, tty.rxoffset);
 #endif
-              /* Check if there is enough data for an error response
-                  and if the error flag is set in the function code */
-              if ((tty.ptrbuf >= MB_ERR_LEN) &&
-                  (tty.rxbuf[tty.rxoffset+TTY_FCODE_IDX] & TTY_ERR_MASK))
-              {
-                /* This is an error response, set the length to
-		             5 (1 + 1 + 1 + 2) = Slave Address + Function Code + Error Code + CRC */
-                tty.ptrbuf = MB_ERR_LEN;
-              }
-              if (tty.ptrbuf >= MB_MIN_LEN &&
-                     modbus_crc_correct(tty.rxbuf + tty.rxoffset, tty.ptrbuf - tty.rxoffset))
+              if (conn_tty_resp_valid(&tty))
               { /* received response is correct, make OpenMODBUS response */
 #ifdef DEBUG
                 logw(5, "tty: response is correct");
@@ -756,16 +771,7 @@ conn_loop(void)
 #ifdef DEBUG
       logw(5, "tty: response read (total %d bytes, offset %d bytes)", tty.ptrbuf, tty.rxoffset);
 #endif
-      /* Check if there is enough data for an error response
-          and if the error flag is set in the function code */
-      if ((tty.ptrbuf >= MB_ERR_LEN) && (tty.rxbuf[tty.rxoffset+TTY_FCODE_IDX] & TTY_ERR_MASK))
-      {
-        /* This is an error response, set the length to
-             5 (1 + 1 + 1 + 2) = Slave Address + Function Code + Error Code + CRC */
-        tty.ptrbuf = MB_ERR_LEN;
-      }
-      if (tty.ptrbuf >= MB_MIN_LEN &&
-         modbus_crc_correct(tty.rxbuf + tty.rxoffset, tty.ptrbuf - tty.rxoffset))
+      if (conn_tty_resp_valid(&tty))
       { /* received response is correct, make OpenMODBUS response */
 #ifdef DEBUG
         logw(5, "tty: response is correct");
