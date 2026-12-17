@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.4] - 2026-12-17
+- Fix truncated FC23 (Read/Write Multiple Registers) responses (#132).
+- Implement optional RS-485 local echo handling (`local_echo` config option and `-e` flag) (#135).
+- Validate TTY response offset and length bounds before CRC check.
+- Fix global buffer overflow in `logw()` on truncated log lines.
+
 ## [0.5.3] - 2026-04-07
 - Add one char delay before switching TRX control (#115).
 - CMakeLists: update min version to 3.10 for CMake >= 4.0 support (#126).
@@ -93,6 +99,7 @@
 ## 0.1.1 - 2003-09-13
 ### Initial release
 
+[0.5.4]: https://github.com/3cky/mbusd/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/3cky/mbusd/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/3cky/mbusd/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/3cky/mbusd/compare/v0.5.0...v0.5.1

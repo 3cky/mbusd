@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 
-project(mbusd VERSION 0.5.3 LANGUAGES C)
+project(mbusd VERSION 0.5.4 LANGUAGES C)
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake/extern_GPL)
 include(CheckFunctionExists)

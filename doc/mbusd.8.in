@@ -1,4 +1,4 @@
-.TH "mbusd" 8 "07 Apr 2026" "mbusd @PROJECT_VERSION@"
+.TH "mbusd" 8 "17 Dec 2026" "mbusd @PROJECT_VERSION@"
 .SH NAME
 mbusd \- MODBUS/TCP to MODBUS/RTU gateway.
 .SH SYNOPSIS
