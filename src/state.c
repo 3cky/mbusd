@@ -147,18 +147,20 @@ state_tty_set(ttydata_t *mod, int state)
 #ifdef DEBUG
       logw(5, "tty: state now is TTY_RQST");
 #endif
+if (!cfg.is_tcp_upstream) {
 #ifndef NOSILENT
-      tty_delay(DV(2, mod->bpc, cfg.ttyspeed));
+        tty_delay(DV(2, mod->bpc, cfg.ttyspeed));
 #endif
+      }
       break;
     case TTY_RESP:
-      mod->echo_pending = cfg.local_echo;
+      mod->echo_pending = cfg.is_tcp_upstream ? false : cfg.local_echo;
       mod->echo_len = 0;
       mod->ptrbuf = 0;
       mod->rxoffset = 0;
       /* XXX need real recv length? */
       mod->rxlen = TTY_BUFSIZE;
-      mod->timer = cfg.respwait * 1000l + DV(mod->txlen, mod->bpc, mod->speed);
+      mod->timer = cfg.respwait * 1000l + (cfg.is_tcp_upstream ? 0 : DV(mod->txlen, mod->bpc, mod->speed));
 #ifdef DEBUG
       logw(5, "tty: state now is TTY_RESP");
 #endif

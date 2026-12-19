@@ -32,6 +32,8 @@
  */
 
 #include "sock.h"
+#include <netdb.h>
+#include <netinet/tcp.h>
 
 /*
  * Bring i/o descriptor SD to BLKMODE (if non-zero - socket is nonblocking)
@@ -268,4 +270,40 @@ sock_addr(struct sockaddr *sa)
   }
 
   return &(((struct sockaddr_in6*)sa)->sin6_addr);
+}
+
+int
+sock_connect_upstream(const char *host, unsigned short port, int blkmode)
+{
+  struct addrinfo hints, *res, *rp;
+  char portstr[16];
+  int sd = -1, opt = 1;
+
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  snprintf(portstr, sizeof(portstr), "%u", port);
+
+  if (getaddrinfo(host, portstr, &hints, &res) != 0)
+    return RC_ERR;
+
+  for (rp = res; rp != NULL; rp = rp->ai_next)
+  {
+    sd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+    if (sd == -1) continue;
+    if (connect(sd, rp->ai_addr, rp->ai_addrlen) == 0) break;
+    close(sd);
+    sd = -1;
+  }
+  freeaddrinfo(res);
+
+  if (sd < 0) return RC_ERR;
+
+  setsockopt(sd, IPPROTO_TCP, TCP_NODELAY, &opt, sizeof(opt));
+  if (sock_set_blkmode(sd, blkmode) == RC_ERR)
+  {
+    close(sd);
+    return RC_ERR;
+  }
+  return sd;
 }

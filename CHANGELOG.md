@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.5.5] - 2026-12-19
+- Add proxy-support for modbus-tcp connections
+
 ## [0.5.4] - 2026-12-17
 - Fix truncated FC23 (Read/Write Multiple Registers) responses (#132).
 - Implement optional RS-485 local echo handling (`local_echo` config option and `-e` flag) (#135).

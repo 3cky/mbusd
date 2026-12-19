@@ -108,7 +108,7 @@ usage(char *exename)
    "[-L logfile] [-v level] "
 #endif
    "[-c cfgfile] \n"
-   "             [-p device] [-s speed] [-m mode] [-e]"
+   "             [-p device|tcp://host[:port]] [-s speed] [-m mode] [-e]"
 #ifdef HAVE_TIOCRS485
    " [-S]"
 #endif
@@ -291,13 +291,7 @@ main(int argc, char *argv[])
         break;
 #endif
       case 'p':
-        if (*optarg != '/')
-        { /* concatenate given port name with default
-             path to devices mountpoint */
-          strncpy(cfg.ttyport, "/dev/", INTBUFSIZE);
-          strncat(cfg.ttyport, optarg, INTBUFSIZE - strlen(cfg.ttyport));
-        }
-        else strncpy(cfg.ttyport, optarg, INTBUFSIZE);
+        cfg_parse_device(optarg);
         break;
       case 's':
         cfg.ttyspeed = strtoul(optarg, &end, 10);

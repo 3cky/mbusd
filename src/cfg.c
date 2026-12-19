@@ -62,6 +62,9 @@ cfg_init(void)
   cfg.dbglvl = 2;
   strncpy(cfg.logname, LOGNAME, INTBUFSIZE);
 #endif
+  cfg.is_tcp_upstream = false;
+  *cfg.upstream_host = '\0';
+  cfg.upstream_port = 502;
   strncpy(cfg.ttyport, DEFAULT_PORT, INTBUFSIZE);
   cfg.ttyspeed = DEFAULT_SPEED;
   strncpy(cfg.ttymode, DEFAULT_MODE, INTBUFSIZE);
@@ -83,12 +86,50 @@ cfg_init(void)
   cfg.local_echo = false;
 }
 
+
+void
+cfg_parse_device(const char *dev)
+{
+  if (strncmp(dev, "tcp://", 6) == 0)
+  {
+    cfg.is_tcp_upstream = true;
+    const char *hp = dev + 6;
+    const char *colon = strchr(hp, ':');
+    if (colon)
+    {
+      size_t hlen = colon - hp;
+      if (hlen > INTBUFSIZE) hlen = INTBUFSIZE;
+      strncpy(cfg.upstream_host, hp, hlen);
+      cfg.upstream_host[hlen] = '\0';
+      cfg.upstream_port = (unsigned short)strtoul(colon + 1, NULL, 10);
+    }
+    else
+    {
+      strncpy(cfg.upstream_host, hp, INTBUFSIZE);
+      cfg.upstream_port = 502;
+    }
+  }
+  else
+  {
+    cfg.is_tcp_upstream = false;
+    if (*dev != '/')
+    {
+      strncpy(cfg.ttyport, "/dev/", INTBUFSIZE);
+      strncat(cfg.ttyport, dev, INTBUFSIZE - strlen(cfg.ttyport));
+    }
+    else
+    {
+      strncpy(cfg.ttyport, dev, INTBUFSIZE);
+    }
+  }
+}
+
 int
 cfg_handle_param(char *name, char *value)
 {
   if (CFG_NAME_MATCH("device"))
   {
-    strncpy(cfg.ttyport, value, INTBUFSIZE);
+    cfg_parse_device(value);
   }
   else if (CFG_NAME_MATCH("speed"))
   {

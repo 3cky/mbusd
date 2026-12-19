@@ -54,6 +54,14 @@ void conn_fix_request_header_len(conn_t *conn, unsigned char len);
 
 int tty_reopen()
 {
+  if (cfg.is_tcp_upstream)
+  {
+    if (tty.fd >= 0) close(tty.fd);
+    tty.fd = sock_connect_upstream(cfg.upstream_host, cfg.upstream_port, TRUE);
+    if (tty.fd < 0) return RC_ERR;
+    state_tty_set(&tty, TTY_PAUSE);
+    return RC_OK;
+  }
   logw(3, "tty re-opening...");
   tty_close(&tty);
   tty_init(&tty);
@@ -91,16 +99,31 @@ void tty_reinit()
 int
 conn_init(void)
 {
-  /* tty device initialization */
-  tty_init(&tty);
-  if (tty_open(&tty) != RC_OK)
+  /* tty or upstream tcp initialization */
+  if (cfg.is_tcp_upstream)
   {
+    memset(&tty, 0, sizeof(tty));
+    tty.fd = sock_connect_upstream(cfg.upstream_host, cfg.upstream_port, TRUE);
+    if (tty.fd < 0)
+    {
 #ifdef LOG
-    logw(0, "conn_init():"
-           " can't open tty device %s (%s)",
-           cfg.ttyport, strerror(errno));
+      logw(0, "conn_init(): can't connect to tcp://%s:%u", cfg.upstream_host, cfg.upstream_port);
 #endif
-    return RC_ERR;
+      return RC_ERR;
+    }
+  }
+  else
+  {
+    tty_init(&tty);
+    if (tty_open(&tty) != RC_OK)
+    {
+#ifdef LOG
+      logw(0, "conn_init():"
+             " can't open tty device %s (%s)",
+             cfg.ttyport, strerror(errno));
+#endif
+      return RC_ERR;
+    }
   }
   state_tty_set(&tty, TTY_PAUSE);
 
@@ -206,11 +229,21 @@ conn_close(conn_t *conn)
 void
 conn_tty_start(ttydata_t *tty, conn_t *conn)
 {
-  (void)memcpy((void *)tty->txbuf,
-               (void *)(conn->buf + HDRSIZE),
-               MB_FRAME(conn->buf, MB_LENGTH_L));
-  modbus_crc_write(tty->txbuf, MB_FRAME(conn->buf, MB_LENGTH_L));
-  tty->txlen = MB_FRAME(conn->buf, MB_LENGTH_L) + CRCSIZE;
+  if (cfg.is_tcp_upstream)
+  {
+    unsigned int total_len = HDRSIZE + WORD_RD_BE(conn->buf + MB_LENGTH_H);
+    if (total_len > TTY_BUFSIZE) total_len = TTY_BUFSIZE;
+    (void)memcpy((void *)tty->txbuf, (void *)conn->buf, total_len);
+    tty->txlen = total_len;
+  }
+  else
+  {
+    (void)memcpy((void *)tty->txbuf,
+                 (void *)(conn->buf + HDRSIZE),
+                 MB_FRAME(conn->buf, MB_LENGTH_L));
+    modbus_crc_write(tty->txbuf, MB_FRAME(conn->buf, MB_LENGTH_L));
+    tty->txlen = MB_FRAME(conn->buf, MB_LENGTH_L) + CRCSIZE;
+  }
   state_tty_set(tty, TTY_RQST);
   actconn = conn;
 }
@@ -454,21 +487,20 @@ conn_loop(void)
 #ifdef DEBUG
               logw(5, "tty: response read (total %d bytes, offset %d bytes)", tty.ptrbuf, tty.rxoffset);
 #endif
-              if (conn_tty_resp_valid(&tty))
+              int ok_t = cfg.is_tcp_upstream
+                ? (tty.ptrbuf >= HDRSIZE + 2 && tty.ptrbuf == HDRSIZE + WORD_RD_BE(tty.rxbuf + MB_LENGTH_H))
+                : conn_tty_resp_valid(&tty);
+              if (ok_t)
               { /* received response is correct, make OpenMODBUS response */
-#ifdef DEBUG
-                logw(5, "tty: response is correct");
-                // Optionally print the correct packet data
-                t[0] = '\0';
-                for (i = 0; i < tty.ptrbuf; i++) {
-                  sprintf(v, "[%2.2x]", tty.rxbuf[i]);
-                  strncat(t, v, 1024-strlen(t));
+                if (cfg.is_tcp_upstream) {
+                  tty.rxbuf[MB_TRANS_ID_H] = actconn->buf[MB_TRANS_ID_H];
+                  tty.rxbuf[MB_TRANS_ID_L] = actconn->buf[MB_TRANS_ID_L];
+                  (void)memcpy((void *)actconn->buf, (void *)tty.rxbuf, tty.ptrbuf);
+                } else {
+                  (void)memcpy((void *)(actconn->buf + HDRSIZE),
+                               (void *)(tty.rxbuf + tty.rxoffset), tty.ptrbuf - CRCSIZE - tty.rxoffset);
+                  WORD_WR_BE(actconn->buf + MB_LENGTH_H, tty.ptrbuf - CRCSIZE - tty.rxoffset);
                 }
-                logw(9, "tty: response: %s", t);
-#endif
-                (void)memcpy((void *)(actconn->buf + HDRSIZE),
-                             (void *)(tty.rxbuf + tty.rxoffset), tty.ptrbuf - CRCSIZE - tty.rxoffset);
-                WORD_WR_BE(actconn->buf + MB_LENGTH_H, tty.ptrbuf - CRCSIZE - tty.rxoffset);
               }
               else
               {
@@ -554,9 +586,9 @@ conn_loop(void)
     if (tty.state == TTY_RQST)
       if (FD_ISSET(tty.fd, &sdsetwr))
       {
-        tcflush(tty.fd, TCIOFLUSH);
+        if (!cfg.is_tcp_upstream) tcflush(tty.fd, TCIOFLUSH);
         rc = conn_write(tty.fd, tty.txbuf + tty.ptrbuf,
-                        tty.txlen - tty.ptrbuf, 1);
+                        tty.txlen - tty.ptrbuf, cfg.is_tcp_upstream ? 0 : 1);
         if (rc <= 0)
         { /* error - make attempt to reinitialize serial port */
 #ifdef LOG
@@ -573,7 +605,7 @@ conn_loop(void)
 #ifdef DEBUG
           logw(7, "tty: request written (total %d bytes)", tty.txlen);
 #endif
-          if (!tty.txbuf[0])
+          if (!(cfg.is_tcp_upstream ? tty.txbuf[MB_UNIT_ID] : tty.txbuf[0]))
           {
 #ifdef DEBUG
             logw(5, "conn[%s]: broadcast request sent", curconn->remote_addr);
@@ -591,6 +623,11 @@ conn_loop(void)
                 state_conn_set(actconn, CONN_HEADER);
             }
 
+          }
+          else if (cfg.is_tcp_upstream)
+          {
+            state_tty_set(&tty, TTY_RESP);
+            tty.rxlen = HDRSIZE;
           }
           else
           {
@@ -701,7 +738,15 @@ conn_loop(void)
 #ifdef DEBUG
           logw(7, "tty: read %d bytes", rc);
 #endif
-          if (tty.ptrbuf - tty.rxoffset < 3 && tty.ptrbuf - tty.rxoffset + rc >= 3) {
+          if (cfg.is_tcp_upstream)
+          {
+            if (tty.ptrbuf + rc >= HDRSIZE)
+            {
+              unsigned int exp = HDRSIZE + WORD_RD_BE(tty.rxbuf + MB_LENGTH_H);
+              tty.rxlen = (exp > TTY_BUFSIZE) ? TTY_BUFSIZE : exp;
+            }
+          }
+          else if (tty.ptrbuf - tty.rxoffset < 3 && tty.ptrbuf - tty.rxoffset + rc >= 3) {
             /* we received more than 3 bytes from header - address, request id and bytes count */
             if (!tty.rxoffset) {
               /* offset is unknown */
@@ -771,21 +816,20 @@ conn_loop(void)
 #ifdef DEBUG
       logw(5, "tty: response read (total %d bytes, offset %d bytes)", tty.ptrbuf, tty.rxoffset);
 #endif
-      if (conn_tty_resp_valid(&tty))
+      int ok_p = cfg.is_tcp_upstream
+        ? (tty.ptrbuf >= HDRSIZE + 2 && tty.ptrbuf == HDRSIZE + WORD_RD_BE(tty.rxbuf + MB_LENGTH_H))
+        : conn_tty_resp_valid(&tty);
+      if (ok_p)
       { /* received response is correct, make OpenMODBUS response */
-#ifdef DEBUG
-        logw(5, "tty: response is correct");
-        // Optionally print the correct packet data
-        t[0] = '\0';
-        for (i = 0; i < tty.ptrbuf; i++) {
-          sprintf(v, "[%2.2x]", tty.rxbuf[i]);
-          strncat(t, v, 1024-strlen(t));
+        if (cfg.is_tcp_upstream) {
+          tty.rxbuf[MB_TRANS_ID_H] = actconn->buf[MB_TRANS_ID_H];
+          tty.rxbuf[MB_TRANS_ID_L] = actconn->buf[MB_TRANS_ID_L];
+          (void)memcpy((void *)actconn->buf, (void *)tty.rxbuf, tty.ptrbuf);
+        } else {
+          (void)memcpy((void *)(actconn->buf + HDRSIZE),
+                       (void *)(tty.rxbuf + tty.rxoffset), tty.ptrbuf - CRCSIZE - tty.rxoffset);
+          WORD_WR_BE(actconn->buf + MB_LENGTH_H, tty.ptrbuf - CRCSIZE - tty.rxoffset);
         }
-        logw(9, "tty: response: %s", t);
-#endif
-        (void)memcpy((void *)(actconn->buf + HDRSIZE),
-                     (void *)(tty.rxbuf + tty.rxoffset), tty.ptrbuf - CRCSIZE - tty.rxoffset);
-        WORD_WR_BE(actconn->buf + MB_LENGTH_H, tty.ptrbuf - CRCSIZE - tty.rxoffset);
         /* switch connection to response state */
         state_conn_set(actconn, CONN_RESP);
         /* make inter-request pause */
