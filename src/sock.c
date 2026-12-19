@@ -273,7 +273,8 @@ sock_addr(struct sockaddr *sa)
 }
 
 int
-sock_connect_upstream(const char *host, unsigned short port, int blkmode)
+sock_connect_upstream(const char *host, unsigned short port, int blkmode,
+                      int timeout_ms)
 {
   struct addrinfo hints, *res, *rp;
   char portstr[16];

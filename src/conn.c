@@ -62,20 +62,43 @@ static unsigned char saved_req_b4 = 0;
 static unsigned char saved_req_b5 = 0;
 static int actconn_aborted = 0;
 
+/* TCP upstream reconnect handling */
+#define UPSTREAM_CONNECT_TIMEOUT_MS  2000   /* max. duration of one connect() attempt */
+#define UPSTREAM_BACKOFF_MIN_MS       500
+#define UPSTREAM_BACKOFF_MAX_MS     30000
+static long upstream_backoff_ms = 0;
+static struct timeval upstream_retry_at = { 0, 0 };
+
+/* the active connection was closed by the client while its request is in flight */
+#define ACTCONN_GONE() (actconn == NULL || actconn_aborted)
+
+/*
+ * Validate a frame received from the TCP upstream
+ * Return:  1 - frame is the reply to the active request (client TID restored)
+ *          0 - frame is incomplete or damaged
+ *         -1 - complete, well-formed frame of ANOTHER transaction (e.g. a late
+ *              reply to an earlier request that already timed out): the caller
+ *              must drop it and keep waiting for the real reply
+ */
 static int tcp_upstream_validate_and_fix(ttydata_t *t, conn_t *ac)
 {
+  unsigned int mbap_len;
+  unsigned short rx_tid;
+  unsigned char rx_fc;
+
   if (ac == NULL || actconn_aborted) return 0;
-  if (t->ptrbuf < HDRSIZE + 2) return 0;
+  if (t->ptrbuf < HDRSIZE + 2 || (size_t)t->ptrbuf > sizeof(ac->buf)) return 0;
 
   /* Protocol ID must be 0x0000 */
   if (t->rxbuf[2] != 0 || t->rxbuf[3] != 0) return 0;
 
-  /* Transaction ID must match the active upstream request */
-  unsigned short rx_tid = WORD_RD_BE(t->rxbuf + MB_TRANS_ID_H);
-  if (rx_tid != upstream_tid_counter) return 0;
+  rx_tid = WORD_RD_BE(t->rxbuf + MB_TRANS_ID_H);
+  mbap_len = WORD_RD_BE(t->rxbuf + MB_LENGTH_H);
+  rx_fc = t->rxbuf[HDRSIZE + 1];
 
-  unsigned int mbap_len = WORD_RD_BE(t->rxbuf + MB_LENGTH_H);
-  unsigned char rx_fc = t->rxbuf[HDRSIZE + 1];
+  /* Transaction ID must match the active upstream request */
+  if (rx_tid != upstream_tid_counter)
+    return (mbap_len >= 2 && t->ptrbuf == HDRSIZE + mbap_len) ? -1 : 0;
 
   /* Vendor quirk fix: FC 0x06 & FC 0x10 often return truncated 8..11 byte replies instead of 12 bytes */
   if ((saved_req_fc == 0x10 || saved_req_fc == 0x06) &&
@@ -96,16 +119,65 @@ static int tcp_upstream_validate_and_fix(ttydata_t *t, conn_t *ac)
   return 1;
 }
 
+/*
+ * TCP upstream: drop the connection. Never blocks; the connection is
+ * re-established on demand by upstream_ensure() when the next request starts.
+ */
+static void
+upstream_drop(void)
+{
+  if (tty.fd >= 0) close(tty.fd);
+  tty.fd = -1;
+  state_tty_set(&tty, TTY_PAUSE);
+}
+
+/*
+ * TCP upstream: make sure the connection is up. A failed attempt is bounded
+ * by UPSTREAM_CONNECT_TIMEOUT_MS and followed by an exponential backoff
+ * (500 ms ... 30 s) during which no further attempt is made.
+ * Return: RC_OK if connected, RC_ERR otherwise
+ */
+static int
+upstream_ensure(void)
+{
+  struct timeval now;
+
+  if (tty.fd >= 0) return RC_OK;
+
+  (void)gettimeofday(&now, NULL);
+  if (now.tv_sec < upstream_retry_at.tv_sec ||
+      (now.tv_sec == upstream_retry_at.tv_sec &&
+       now.tv_usec < upstream_retry_at.tv_usec))
+    return RC_ERR; /* still backing off */
+
+  tty.fd = sock_connect_upstream(cfg.upstream_host, cfg.upstream_port, TRUE,
+                                 UPSTREAM_CONNECT_TIMEOUT_MS);
+  if (tty.fd < 0)
+  {
+    tty.fd = -1;
+    upstream_backoff_ms = upstream_backoff_ms
+      ? MIN(upstream_backoff_ms * 2, UPSTREAM_BACKOFF_MAX_MS)
+      : UPSTREAM_BACKOFF_MIN_MS;
+    (void)gettimeofday(&now, NULL);
+    upstream_retry_at.tv_sec  = now.tv_sec + upstream_backoff_ms / 1000;
+    upstream_retry_at.tv_usec = now.tv_usec + (upstream_backoff_ms % 1000) * 1000;
+    if (upstream_retry_at.tv_usec >= 1000000)
+    {
+      upstream_retry_at.tv_sec++;
+      upstream_retry_at.tv_usec -= 1000000;
+    }
+    logw(1, "upstream tcp://%s:%u not reachable, next attempt in %ld ms",
+         cfg.upstream_host, (unsigned)cfg.upstream_port, upstream_backoff_ms);
+    return RC_ERR;
+  }
+  upstream_backoff_ms = 0;
+  logw(2, "connected to upstream tcp://%s:%u",
+       cfg.upstream_host, (unsigned)cfg.upstream_port);
+  return RC_OK;
+}
+
 int tty_reopen()
 {
-  if (cfg.is_tcp_upstream)
-  {
-    if (tty.fd >= 0) close(tty.fd);
-    tty.fd = sock_connect_upstream(cfg.upstream_host, cfg.upstream_port, TRUE);
-    if (tty.fd < 0) return RC_ERR;
-    state_tty_set(&tty, TTY_PAUSE);
-    return RC_OK;
-  }
   logw(3, "tty re-opening...");
   tty_close(&tty);
   tty_init(&tty);
@@ -125,6 +197,13 @@ int tty_reopen()
 
 void tty_reinit()
 {
+  if (cfg.is_tcp_upstream)
+  { /* don't block the whole gateway while the upstream is down:
+       drop the connection, it is re-established on the next request */
+    logw(3, "upstream connection dropped, will reconnect on demand");
+    upstream_drop();
+    return;
+  }
   logw(3, "trying to re-open tty...");
   long delay = 100000l; /* initial open retry delay, 100 msecs */
   while (tty_reopen())
@@ -147,14 +226,9 @@ conn_init(void)
   if (cfg.is_tcp_upstream)
   {
     memset(&tty, 0, sizeof(tty));
-    tty.fd = sock_connect_upstream(cfg.upstream_host, cfg.upstream_port, TRUE);
-    if (tty.fd < 0)
-    {
-#ifdef LOG
-      logw(0, "conn_init(): can't connect to tcp://%s:%u", cfg.upstream_host, cfg.upstream_port);
-#endif
-      return RC_ERR;
-    }
+    tty.fd = -1;
+    /* the upstream may be down at startup: keep running, reconnect on demand */
+    (void)upstream_ensure();
   }
   else
   {
@@ -278,10 +352,27 @@ conn_tty_start(ttydata_t *tty, conn_t *conn)
 {
   if (cfg.is_tcp_upstream)
   {
-    unsigned int total_len = HDRSIZE + WORD_RD_BE(conn->buf + MB_LENGTH_H);
+    unsigned int total_len;
+
+    if (upstream_ensure() != RC_OK)
+    { /* upstream is down: answer with "Gateway Target Device Failed to
+         Respond", the next request tries to reconnect again */
+      modbus_ex_write(conn->buf, MB_EX_TIMEOUT);
+      state_conn_set(conn, CONN_RESP);
+      state_tty_set(tty, TTY_PAUSE);
+      actconn = conn;
+      actconn_aborted = 0;
+      return;
+    }
+    /* same framing as the request reader (length low byte); never read
+       past conn->buf and never write past tty->txbuf */
+    total_len = HDRSIZE + MB_FRAME(conn->buf, MB_LENGTH_L);
+    if (total_len > sizeof(conn->buf)) total_len = sizeof(conn->buf);
     if (total_len > TTY_BUFSIZE) total_len = TTY_BUFSIZE;
     (void)memcpy((void *)tty->txbuf, (void *)conn->buf, total_len);
     tty->txlen = total_len;
+    /* keep the forwarded MBAP length consistent with what is actually sent */
+    WORD_WR_BE(tty->txbuf + MB_LENGTH_H, total_len - HDRSIZE);
 
     saved_client_tid_h = conn->buf[MB_TRANS_ID_H];
     saved_client_tid_l = conn->buf[MB_TRANS_ID_L];
@@ -462,8 +553,11 @@ conn_loop(void)
     }
 
     /* update FD_SETs by tty connection */
-    FD_MSET(tty.fd, &sdsetrd);
-    if (tty.state == TTY_RQST) FD_MSET(tty.fd, &sdsetwr);
+    if (tty.fd >= 0)
+    {
+      FD_MSET(tty.fd, &sdsetrd);
+      if (tty.state == TTY_RQST) FD_MSET(tty.fd, &sdsetwr);
+    }
 
     if (tty.timer)
     { /* tty.timer is non-zero in TTY_PAUSE, TTY_RESP states */
@@ -522,7 +616,12 @@ conn_loop(void)
           case TTY_RESP:
           case TTY_PROC:
             /* checking for received data */
-            if (FD_ISSET(tty.fd, &sdsetrd)) break;
+            if (tty.fd >= 0 && FD_ISSET(tty.fd, &sdsetrd)) break;
+            if (ACTCONN_GONE())
+            { /* client closed the connection, nobody waits for the response */
+              state_tty_set(&tty, TTY_PAUSE);
+              break;
+            }
             /* response timeout handling */
             if (!tty.ptrbuf)
             {/* there no bytes received */
@@ -549,11 +648,20 @@ conn_loop(void)
 #ifdef DEBUG
               logw(5, "tty: response read (total %d bytes, offset %d bytes)", tty.ptrbuf, tty.rxoffset);
 #endif
-              int ok_t = cfg.is_tcp_upstream
+              int ok_t = (cfg.is_tcp_upstream
                 ? tcp_upstream_validate_and_fix(&tty, actconn)
-                : conn_tty_resp_valid(&tty);
+                : conn_tty_resp_valid(&tty)) > 0;
               if (ok_t)
               { /* received response is correct, make OpenMODBUS response */
+#ifdef DEBUG
+                logw(5, "tty: response is correct");
+                t[0] = '\0';
+                for (i = 0; i < tty.ptrbuf; i++) {
+                  sprintf(v, "[%2.2x]", tty.rxbuf[i]);
+                  strncat(t, v, 1024-strlen(t));
+                }
+                logw(9, "tty: response: %s", t);
+#endif
                 if (cfg.is_tcp_upstream) {
                   (void)memcpy((void *)actconn->buf, (void *)tty.rxbuf, tty.ptrbuf);
                 } else {
@@ -574,7 +682,7 @@ conn_loop(void)
                 logw(5, "tty: response is incorrect: %s", t);
 #endif
                 if (!tty.trynum) {
-                  if (cfg.is_tcp_upstream) tty_reopen();
+                  if (cfg.is_tcp_upstream) upstream_drop();
                   if (actconn != NULL && !actconn_aborted)
                     modbus_ex_write(actconn->buf, MB_EX_CRC);
 #ifdef DEBUG
@@ -646,7 +754,7 @@ conn_loop(void)
     if (FD_ISSET(server_sd, &sdsetrd)) conn_open();
 
     /* tty processing */
-    if (tty.state == TTY_RQST)
+    if (tty.state == TTY_RQST && tty.fd >= 0)
       if (FD_ISSET(tty.fd, &sdsetwr))
       {
         if (!cfg.is_tcp_upstream) tcflush(tty.fd, TCIOFLUSH);
@@ -658,6 +766,7 @@ conn_loop(void)
           logw(0, "tty: error in write() (%s)", strerror(errno));
 #endif
           tty_reinit();
+          if (cfg.is_tcp_upstream) continue; /* connection dropped, request is restarted later */
         }
 #ifdef DEBUG
         logw(7, "tty: written %d bytes", rc);
@@ -668,7 +777,9 @@ conn_loop(void)
 #ifdef DEBUG
           logw(7, "tty: request written (total %d bytes)", tty.txlen);
 #endif
-          if (!(cfg.is_tcp_upstream ? tty.txbuf[MB_UNIT_ID] : tty.txbuf[0]))
+          /* Modbus/TCP: unit id 0 gets a normal reply from most devices,
+             so only RTU requests to address 0 are real broadcasts */
+          if (!cfg.is_tcp_upstream && !tty.txbuf[0])
           {
 #ifdef DEBUG
             logw(5, "conn[%s]: broadcast request sent", curconn->remote_addr);
@@ -733,7 +844,7 @@ conn_loop(void)
         }
       }
 
-    if (FD_ISSET(tty.fd, &sdsetrd))
+    if (tty.fd >= 0 && FD_ISSET(tty.fd, &sdsetrd))
     {
       if (tty.state == TTY_RESP)
       {
@@ -812,7 +923,7 @@ conn_loop(void)
               {
                 tty.rxlen = new_ptr;
               }
-              else if (mbap_len < 2 || mbap_len > 256)
+              else if (mbap_len < 2 || mbap_len > 254)
               {
                 /* Invalid MBAP length -> trigger immediate stream resync */
                 tty.rxlen = new_ptr;
@@ -891,14 +1002,36 @@ conn_loop(void)
       }
     }
     if (tty.state == TTY_PROC) {
+      int ok_p = 0;
 #ifdef DEBUG
       logw(5, "tty: response read (total %d bytes, offset %d bytes)", tty.ptrbuf, tty.rxoffset);
 #endif
-      int ok_p = cfg.is_tcp_upstream
-        ? tcp_upstream_validate_and_fix(&tty, actconn)
-        : conn_tty_resp_valid(&tty);
-      if (ok_p)
+      if (ACTCONN_GONE())
+      { /* client closed the connection while its request was in flight,
+           nobody waits for this response: drop it, don't retry */
+        logw(5, "tty: response dropped, client connection is gone");
+        state_tty_set(&tty, TTY_PAUSE);
+      }
+      else if ((ok_p = cfg.is_tcp_upstream
+                  ? tcp_upstream_validate_and_fix(&tty, actconn)
+                  : conn_tty_resp_valid(&tty)) < 0)
+      { /* TCP upstream: complete frame of another transaction (late reply to
+           an earlier request that timed out): drop it, keep waiting */
+        logw(5, "tty: stale upstream frame dropped (%d bytes)", tty.ptrbuf);
+        state_tty_set(&tty, TTY_RESP);
+        tty.rxlen = HDRSIZE;
+      }
+      else if (ok_p)
       { /* received response is correct, make OpenMODBUS response */
+#ifdef DEBUG
+        logw(5, "tty: response is correct");
+        t[0] = '\0';
+        for (i = 0; i < tty.ptrbuf; i++) {
+          sprintf(v, "[%2.2x]", tty.rxbuf[i]);
+          strncat(t, v, 1024-strlen(t));
+        }
+        logw(9, "tty: response: %s", t);
+#endif
         if (cfg.is_tcp_upstream) {
           (void)memcpy((void *)actconn->buf, (void *)tty.rxbuf, tty.ptrbuf);
         } else {
@@ -921,7 +1054,7 @@ conn_loop(void)
         logw(5, "tty: response is incorrect: %s", t);
 #endif
         if (!tty.trynum) {
-          if (cfg.is_tcp_upstream) tty_reopen();
+          if (cfg.is_tcp_upstream) upstream_drop();
           logw(3, "tty: response is incorrect (%d of %d bytes, offset %d), return error", tty.ptrbuf,
             tty.rxoffset + tty.rxlen, tty.rxoffset);
           if (actconn != NULL && !actconn_aborted) {
