@@ -108,7 +108,7 @@ usage(char *exename)
    "[-L logfile] [-v level] "
 #endif
    "[-c cfgfile] \n"
-   "             [-p device|tcp://host[:port]] [-s speed] [-m mode] [-e]"
+   "             [-p device|tcp://host[:port]] [-s speed] [-m mode] [-e] [-q]"
 #ifdef HAVE_TIOCRS485
    " [-S]"
 #endif
@@ -135,6 +135,7 @@ usage(char *exename)
    "  -s speed   : set serial port speed (default is %d)\n"
    "  -m mode    : set serial port mode (default is %s)\n"
    "  -e         : discard local echo of transmitted RTU requests\n"
+   "  -q         : pad truncated 8..11 byte FC06/FC10 replies in tcp:// mode\n"
 #ifdef HAVE_TIOCRS485
    "  -S         : enable Linux RS-485 support for given serial port device\n"
 #endif
@@ -193,7 +194,7 @@ main(int argc, char *argv[])
 
   /* command line argument list parsing */
   while ((rc = getopt(argc, argv,
-               "deh"
+               "dehq"
 #ifdef TRXCTL
                "try:Y:"
 #endif
@@ -214,6 +215,9 @@ main(int argc, char *argv[])
         break;
       case 'e':
         cfg.local_echo = true;
+        break;
+      case 'q':
+        cfg.tcp_short_write = true;
         break;
       case 'c':
         if ((err_line = cfg_read_file(optarg)) != 0)

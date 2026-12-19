@@ -101,7 +101,8 @@ static int tcp_upstream_validate_and_fix(ttydata_t *t, conn_t *ac)
     return (mbap_len >= 2 && t->ptrbuf == HDRSIZE + mbap_len) ? -1 : 0;
 
   /* Vendor quirk fix: FC 0x06 & FC 0x10 often return truncated 8..11 byte replies instead of 12 bytes */
-  if ((saved_req_fc == 0x10 || saved_req_fc == 0x06) &&
+  if (cfg.tcp_short_write &&
+      (saved_req_fc == 0x10 || saved_req_fc == 0x06) &&
       rx_fc == saved_req_fc && mbap_len == 6 &&
       t->ptrbuf >= HDRSIZE + 2 && t->ptrbuf < HDRSIZE + 6) {
     t->rxbuf[HDRSIZE + 2] = saved_req_b2;
@@ -916,7 +917,8 @@ conn_loop(void)
             {
               unsigned int mbap_len = WORD_RD_BE(tty.rxbuf + MB_LENGTH_H);
               /* Handle truncated 8..11 byte replies for FC 0x06 / FC 0x10 immediately */
-              if ((saved_req_fc == 0x10 || saved_req_fc == 0x06) &&
+              if (cfg.tcp_short_write &&
+                  (saved_req_fc == 0x10 || saved_req_fc == 0x06) &&
                   new_ptr >= HDRSIZE + 2 && new_ptr < HDRSIZE + 6 &&
                   tty.rxbuf[HDRSIZE + 1] == saved_req_fc &&
                   mbap_len == 6)

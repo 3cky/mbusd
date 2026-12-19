@@ -18,6 +18,7 @@ mbusd \- MODBUS/TCP to MODBUS/RTU gateway and MODBUS/TCP proxy.
 .RB [ -m
 .IR mode ]
 .RB [ -e ]
+.RB [ -q ]
 .RB [ -S ]
 .RB [ -t ]
 .RB [ -r ]
@@ -77,6 +78,11 @@ Enable only for serial adapters that echo transmitted data.
 This enables the local_echo configuration setting, which is disabled by default.
 Place this option after \fB-c\fR to override the configuration file setting
 (automatically disabled in \fBtcp://\fR upstream mode).
+.IP \fB-q\fR
+Pad truncated 8..11 byte responses to FC 0x06 (Preset Single Register) and
+FC 0x10 (Preset Multiple Registers) using the address and data/count fields from
+the original request in \fBtcp://\fR upstream mode (disabled by default; also
+configurable via \fBtcp_short_write\fR).
 .IP \fB-S\fR
 Enable RS-485 support for given serial port device (Linux only; ignored in \fBtcp://\fR upstream mode).
 .IP "\fB-A \fIaddress\fR"
