@@ -66,6 +66,8 @@ cfg_init(void)
   *cfg.upstream_host = '\0';
   cfg.upstream_port = 502;
   cfg.tcp_short_write = false;
+  *cfg.reg_filter = '\0';
+  *cfg.reg_filter_file = '\0';
   strncpy(cfg.ttyport, DEFAULT_PORT, INTBUFSIZE);
   cfg.ttyspeed = DEFAULT_SPEED;
   strncpy(cfg.ttymode, DEFAULT_MODE, INTBUFSIZE);
@@ -235,6 +237,16 @@ cfg_handle_param(char *name, char *value)
   else if (CFG_NAME_MATCH("tcp_short_write"))
   {
     cfg.tcp_short_write = (strcasecmp(value, "yes") == 0 || strcmp(value, "1") == 0);
+  }
+  else if (CFG_NAME_MATCH("reg_filter"))
+  {
+    strncpy(cfg.reg_filter, value, INTBUFSIZE);
+    cfg.reg_filter[INTBUFSIZE] = '\0';
+  }
+  else if (CFG_NAME_MATCH("reg_filter_file"))
+  {
+    strncpy(cfg.reg_filter_file, value, INTBUFSIZE);
+    cfg.reg_filter_file[INTBUFSIZE] = '\0';
   }
   else if (CFG_NAME_MATCH("address"))
   {

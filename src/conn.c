@@ -35,6 +35,7 @@
 #include "conn.h"
 #include "queue.h"
 #include "state.h"
+#include <sys/stat.h>
 
 /* global variables */
 extern int server_sd;
@@ -61,6 +62,124 @@ static unsigned char saved_req_b3 = 0;
 static unsigned char saved_req_b4 = 0;
 static unsigned char saved_req_b5 = 0;
 static int actconn_aborted = 0;
+
+/* Static + live register logging filter state */
+static int cur_req_matched = 0;
+static unsigned char cur_req_fc = 0;
+static unsigned short cur_req_start = 0;
+static unsigned short cur_req_count = 0;
+static char cached_filter_str[INTBUFSIZE + 1] = "";
+static time_t cached_filter_mtime = 0;
+
+static void
+reg_filter_reload(void)
+{
+  struct stat st;
+  FILE *fp;
+  size_t n;
+
+  if (*cfg.reg_filter_file == '\0') return;
+
+  if (stat(cfg.reg_filter_file, &st) != 0)
+  {
+    if (*cached_filter_str != '\0')
+    {
+      *cached_filter_str = '\0';
+      cached_filter_mtime = 0;
+      logw(2, "[FILTER] live file removed");
+    }
+    return;
+  }
+
+  if (st.st_mtime == cached_filter_mtime && cached_filter_mtime != 0)
+    return;
+
+  cached_filter_mtime = st.st_mtime;
+  fp = fopen(cfg.reg_filter_file, "r");
+  if (!fp) return;
+
+  n = fread(cached_filter_str, 1, INTBUFSIZE, fp);
+  fclose(fp);
+  cached_filter_str[n] = '\0';
+  while (n > 0 && (cached_filter_str[n - 1] == '\n' || cached_filter_str[n - 1] == '\r' || cached_filter_str[n - 1] == ' '))
+    cached_filter_str[--n] = '\0';
+
+  if (*cached_filter_str != '\0')
+    logw(2, "[FILTER] active: %s", cached_filter_str);
+  else
+    logw(2, "[FILTER] cleared");
+}
+
+static int
+reg_filter_match_spec(const char *spec, unsigned int req_start, unsigned int req_end)
+{
+  char buf[INTBUFSIZE + 1];
+  char *tok, *saveptr = NULL;
+
+  if (!spec || *spec == '\0') return 0;
+  strncpy(buf, spec, INTBUFSIZE);
+  buf[INTBUFSIZE] = '\0';
+
+  for (tok = strtok_r(buf, ",", &saveptr); tok != NULL; tok = strtok_r(NULL, ",", &saveptr))
+  {
+    char *dash = strchr(tok, '-');
+    char *endp = NULL;
+    unsigned long f_start = strtoul(tok, &endp, 0);
+    unsigned long f_end = f_start;
+    if (dash)
+      f_end = strtoul(dash + 1, &endp, 0);
+    if (req_end >= f_start && req_start <= f_end)
+      return 1;
+  }
+  return 0;
+}
+
+static int
+reg_filter_check(const unsigned char *pdu, unsigned int pdu_len)
+{
+  unsigned int req_start, req_end;
+
+  cur_req_matched = 0;
+  if ((*cfg.reg_filter == '\0' && *cfg.reg_filter_file == '\0') || pdu_len < 6)
+    return 0;
+
+  reg_filter_reload();
+  if (*cfg.reg_filter == '\0' && *cached_filter_str == '\0')
+    return 0;
+
+  cur_req_fc = pdu[1];
+  cur_req_start = ((unsigned short)pdu[2] << 8) | pdu[3];
+  cur_req_count = (cur_req_fc == 5 || cur_req_fc == 6)
+                    ? 1
+                    : (((unsigned short)pdu[4] << 8) | pdu[5]);
+  if (cur_req_count == 0) cur_req_count = 1;
+
+  req_start = cur_req_start;
+  req_end = req_start + cur_req_count - 1;
+
+  if (reg_filter_match_spec(cfg.reg_filter, req_start, req_end) ||
+      reg_filter_match_spec(cached_filter_str, req_start, req_end))
+  {
+    cur_req_matched = 1;
+    return 1;
+  }
+  return 0;
+}
+
+static void
+reg_filter_log_frame(const char *dir, const unsigned char *frame, unsigned int len)
+{
+  char hex[780];
+  unsigned int i, pos = 0;
+  if (!cur_req_matched) return;
+  for (i = 0; i < len && pos + 4 < sizeof(hex); i++)
+    pos += snprintf(hex + pos, sizeof(hex) - pos, "%02X ", frame[i]);
+  if (pos > 0) hex[pos - 1] = '\0';
+  else hex[0] = '\0';
+  logw(2, "[FILTER 0x%04X..0x%04X FC=0x%02X] %s (%uB): %s",
+       cur_req_start, (unsigned short)(cur_req_start + cur_req_count - 1),
+       cur_req_fc, dir, len, hex);
+}
 
 /* TCP upstream reconnect handling */
 #define UPSTREAM_CONNECT_TIMEOUT_MS  2000   /* max. duration of one connect() attempt */
@@ -394,6 +513,8 @@ conn_tty_start(ttydata_t *tty, conn_t *conn)
     upstream_tid_counter++;
     if (upstream_tid_counter == 0) upstream_tid_counter = 1;
     WORD_WR_BE(tty->txbuf + MB_TRANS_ID_H, upstream_tid_counter);
+    if (total_len > HDRSIZE && reg_filter_check(tty->txbuf + HDRSIZE, total_len - HDRSIZE))
+      reg_filter_log_frame("REQ", tty->txbuf, total_len);
   }
   else
   {
@@ -402,6 +523,8 @@ conn_tty_start(ttydata_t *tty, conn_t *conn)
                  MB_FRAME(conn->buf, MB_LENGTH_L));
     modbus_crc_write(tty->txbuf, MB_FRAME(conn->buf, MB_LENGTH_L));
     tty->txlen = MB_FRAME(conn->buf, MB_LENGTH_L) + CRCSIZE;
+    if (reg_filter_check(tty->txbuf, MB_FRAME(conn->buf, MB_LENGTH_L)))
+      reg_filter_log_frame("REQ", tty->txbuf, tty->txlen);
   }
   state_tty_set(tty, TTY_RQST);
   actconn = conn;
@@ -673,10 +796,12 @@ conn_loop(void)
 #endif
                 if (cfg.is_tcp_upstream) {
                   (void)memcpy((void *)actconn->buf, (void *)tty.rxbuf, tty.ptrbuf);
+                  reg_filter_log_frame("RSP", tty.rxbuf, tty.ptrbuf);
                 } else {
                   (void)memcpy((void *)(actconn->buf + HDRSIZE),
                                (void *)(tty.rxbuf + tty.rxoffset), tty.ptrbuf - CRCSIZE - tty.rxoffset);
                   WORD_WR_BE(actconn->buf + MB_LENGTH_H, tty.ptrbuf - CRCSIZE - tty.rxoffset);
+                  reg_filter_log_frame("RSP", tty.rxbuf + tty.rxoffset, tty.ptrbuf - tty.rxoffset);
                 }
               }
               else
@@ -1044,10 +1169,12 @@ conn_loop(void)
 #endif
         if (cfg.is_tcp_upstream) {
           (void)memcpy((void *)actconn->buf, (void *)tty.rxbuf, tty.ptrbuf);
+          reg_filter_log_frame("RSP", tty.rxbuf, tty.ptrbuf);
         } else {
           (void)memcpy((void *)(actconn->buf + HDRSIZE),
                        (void *)(tty.rxbuf + tty.rxoffset), tty.ptrbuf - CRCSIZE - tty.rxoffset);
           WORD_WR_BE(actconn->buf + MB_LENGTH_H, tty.ptrbuf - CRCSIZE - tty.rxoffset);
+          reg_filter_log_frame("RSP", tty.rxbuf + tty.rxoffset, tty.ptrbuf - tty.rxoffset);
         }
         /* switch connection to response state */
         state_conn_set(actconn, CONN_RESP);

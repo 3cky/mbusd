@@ -19,6 +19,10 @@ mbusd \- MODBUS/TCP to MODBUS/RTU gateway and MODBUS/TCP proxy.
 .IR mode ]
 .RB [ -e ]
 .RB [ -q ]
+.RB [ -f
+.IR filter ]
+.RB [ -F
+.IR file ]
 .RB [ -S ]
 .RB [ -t ]
 .RB [ -r ]
@@ -84,6 +88,17 @@ Pad truncated 8..11 byte responses to FC 0x06 (Preset Single Register) and
 FC 0x10 (Preset Multiple Registers) using the address and data/count fields from
 the original request in \fBtcp://\fR upstream mode (disabled by default; also
 configurable via \fBtcp_short_write\fR).
+.IP "\fB-f \fIfilter\fR"
+Log hex dumps of requests and responses (at log level 2) whose register range
+intersects \fIfilter\fR. Accepts single addresses or inclusive ranges separated
+by commas in decimal or hexadecimal notation (e.g. \fI0x5001\fR or
+\fI0x5000-0x6000,0x1044\fR). Also configurable via \fBreg_filter\fR.
+.IP "\fB-F \fIfile\fR"
+Path to a dynamic register filter control file using the same syntax as
+\fB-f\fR. The file is watched via modification time and reloaded automatically
+at runtime without restarting \fImbusd\fR, allowing live enabling, updating, or
+disabling (by emptying or removing the file) of selective register logging.
+Can be combined with \fB-f\fR; also configurable via \fBreg_filter_file\fR.
 .IP \fB-S\fR
 Enable RS-485 support for given serial port device (Linux only; ignored in \fBtcp://\fR upstream mode).
 .IP "\fB-A \fIaddress\fR"

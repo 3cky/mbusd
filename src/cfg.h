@@ -52,6 +52,8 @@ typedef struct
   char upstream_host[INTBUFSIZE + 1];
   unsigned short upstream_port;
   bool tcp_short_write;
+  char reg_filter[INTBUFSIZE + 1];
+  char reg_filter_file[INTBUFSIZE + 1];
   /* tty port name */
   char ttyport[INTBUFSIZE + 1];
   /* tty speed */
