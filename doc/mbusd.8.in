@@ -1,6 +1,6 @@
-.TH "mbusd" 8 "17 Dec 2026" "mbusd @PROJECT_VERSION@"
+.TH "mbusd" 8 "19 Dec 2026" "mbusd @PROJECT_VERSION@"
 .SH NAME
-mbusd \- MODBUS/TCP to MODBUS/RTU gateway.
+mbusd \- MODBUS/TCP to MODBUS/RTU gateway and MODBUS/TCP proxy.
 .SH SYNOPSIS
 .B mbusd
 .RB [ -h ]
@@ -12,12 +12,14 @@ mbusd \- MODBUS/TCP to MODBUS/RTU gateway.
 .RB [ -c
 .IR cfgfile ]
 .RB [ -p
-.IR device ]
+.IR device | tcp://host[:port] ]
 .RB [ -s
 .IR speed ]
 .RB [ -m
 .IR mode ]
 .RB [ -e ]
+.RB [ -q ]
+.RB [ -S ]
 .RB [ -t ]
 .RB [ -r ]
 .RB [ -y
@@ -40,7 +42,11 @@ mbusd \- MODBUS/TCP to MODBUS/RTU gateway.
 .IR timeout ]
 .RB [ -b ]
 .SH DESCRIPTION
-\fImbusd\fR is MODBUS/TCP to MODBUS/RTU gateway.
+\fImbusd\fR is a MODBUS/TCP to MODBUS/RTU gateway as well as a serializing
+MODBUS/TCP to MODBUS/TCP proxy. It allows multiple concurrent MODBUS/TCP clients
+to share either a single RS-232/RS-485 serial bus or a single upstream MODBUS/TCP
+device (such as inverters or smart meters that only accept one simultaneous TCP
+session) by queuing and serializing all incoming requests.
 .SH OPTIONS
 .IP \fB-h\fR
 Usage help.
@@ -57,49 +63,100 @@ internal events.
 .IP "\fB-c \fIcfgfile\fR"
 Read configuration from cfgfile.
 .IP "\fB-p \fIdevice\fR"
-Specifies serial port device name.
+Specifies either a local serial port device name (e.g. \fI/dev/ttyUSB0\fR or \fIttyS0\fR)
+for MODBUS/RTU mode, or an upstream MODBUS/TCP target in the format
+\fBtcp://\fIhost\fR[:\fIport\fR]\fR (default port is 502 if omitted; both IPv4/IPv6
+addresses\(emwith brackets like \fBtcp://[::1]:502\fR when specifying a port\(emand DNS
+hostnames are supported). The same syntax is also accepted for the \fBdevice=\fR
+directive in \fIcfgfile\fR.
 .IP "\fB-s \fIspeed\fR"
-Specifies serial port speed.
+Specifies serial port speed (ignored in \fBtcp://\fR upstream mode).
 .IP "\fB-m \fImode\fR"
-Specifies serial port mode (like 8N1).
+Specifies serial port mode like 8N1 (ignored in \fBtcp://\fR upstream mode).
 .IP \fB-e\fR
 Discard one locally echoed RTU request, including its CRC, for each transmission.
 Enable only for serial adapters that echo transmitted data.
 This enables the local_echo configuration setting, which is disabled by default.
-Place this option after \fB-c\fR to override the configuration file setting.
+Place this option after \fB-c\fR to override the configuration file setting
+(automatically disabled in \fBtcp://\fR upstream mode).
+.IP \fB-q\fR
+Pad truncated 8..11 byte responses to FC 0x06 (Preset Single Register) and
+FC 0x10 (Preset Multiple Registers) using the address and data/count fields from
+the original request in \fBtcp://\fR upstream mode (disabled by default; also
+configurable via \fBtcp_short_write\fR).
 .IP \fB-S\fR
-Enable RS-485 support for given serial port device (Linux only).
+Enable RS-485 support for given serial port device (Linux only; ignored in \fBtcp://\fR upstream mode).
 .IP "\fB-A \fIaddress\fR"
-Specifies TCP address to bind.
+Specifies local TCP server address to bind.
 .IP "\fB-P \fIport\fR"
-Specifies TCP port number.
+Specifies local TCP server port number.
 .IP \fB-t\fR
-Enable RTS RS-485 data direction control using RTS, active transmit.
-.IP \fB-r\fR
-Enable RTS RS-485 data direction control using RTS, active receive.
+Enable RTS RS-485 data direction control using RTS, active transmit (ignored in \fBtcp://\fR upstream mode).
+.IP "\fB-r\fR
+Enable RTS RS-485 data direction control using RTS, active receive (ignored in \fBtcp://\fR upstream mode).
 .IP "\fB-y \fIfile\fR"
-Enable RS-485 direction data direction control by writing '1' to file
-for transmitter enable and '0' to file for transmitter disable.
+Enable RS-485 direction control by writing '1' to file
+for transmitter enable and '0' to file for transmitter disable (ignored in \fBtcp://\fR upstream mode).
 .IP "\fB-Y \fIfile\fR"
-Enable RS-485 direction data direction control by writing '0' to file
-for transmitter enable and '1' to file for transmitter disable.
+Enable RS-485 direction control by writing '0' to file
+for transmitter enable and '1' to file for transmitter disable (ignored in \fBtcp://\fR upstream mode).
 .IP "\fB-C \fImaxconn\fR"
-Specifies maximum number of simultaneous TCP connections.
+Specifies maximum number of simultaneous incoming TCP client connections.
 .IP "\fB-N \fIretries\fR"
 Specifies maximum number of request retries (0 - disable retries).
 .IP "\fB-R \fIpause\fR"
-Specifies pause between requests in milliseconds.
+Specifies pause between requests in milliseconds. Also applies in \fBtcp://\fR upstream mode
+to protect slow TCP-to-RS485 converters or inverter loggers from request flooding.
 .IP "\fB-W \fIwait\fR"
 Specifies response wait time in milliseconds.
 .IP "\fB-T \fItimeout\fR"
-Specifies connection timeout value in seconds (0 - disable timeout).
-.IP "\fB-b\fR"
-Instructs \fImbusd\fR to reply on a broadcast.
+Specifies client connection timeout value in seconds (0 - disable timeout).
+.IP "\fB-b\fR
+Instructs \fImbusd\fR to reply on a broadcast (Unit ID 0).
+.SH MODBUS/TCP PROXY MODE PECULIARITIES
+When invoked with \fB-p tcp://\fIhost\fR[:\fIport\fR]\fR, \fImbusd\fR operates as a transparent
+MODBUS/TCP-to-MODBUS/TCP proxy with the following characteristics:
+.TP
+.B Persistent Single Upstream Connection
+\fImbusd\fR establishes one persistent \fBTCP_NODELAY\fR connection to the upstream device at startup
+and keeps it open across client disconnects. This prevents single-session devices (such as
+SolarEdge inverters or Wi-Fi/Ethernet RS-485 loggers) from rejecting parallel requests or
+closing their MODBUS/TCP port due to inactivity. If the upstream peer drops the connection,
+\fImbusd\fR automatically reconnects with exponential backoff.
+.TP
+.B Request Serialization & Inter-Request Pause (\fB-R\fR)
+Incoming requests from up to \fB-C\fR local clients are queued and forwarded strictly one at a time,
+respecting the \fB-R\fR inter-request pause. This prevents bus collisions on TCP-to-RTU gateways
+behind the upstream IP.
+.TP
+.B MBAP Framing & Transaction ID Handling
+MODBUS/TCP frames (up to 262 bytes total: 6-byte MBAP header + 256-byte PDU) are forwarded without
+CRC calculation. Frame boundaries are determined directly from the MBAP length field (bytes 4\-5),
+and the original client Transaction ID (bytes 0\-1) is preserved in the response. Unit ID 0 is treated
+as broadcast.
+.TP
+.B Disabled Serial Features
+Serial baud-rate transmission delays, \fBtcflush()\fR, local echo filtering (\fB-e\fR), and RS-485
+direction control (\fB-S\fR, \fB-t\fR, \fB-r\fR, \fB-y\fR, \fB-Y\fR) are bypassed in TCP upstream mode.
 .SH NOTES
-In case of situation when \fImbusd\fR received response with invalid CRC and can't correct
-error by re-request, it return MODBUS/TCP packet with exception code 04. In case of situation
-when \fImbusd\fR can't receive response from MODBUS RTU device (e.g. addressed controller
-is not present on the network), it return MODBUS/TCP packet with exception code 0x0B.
+In RTU mode, when \fImbusd\fR receives a response with an invalid CRC and cannot correct the
+error by re-requesting, it returns a MODBUS/TCP packet with exception code 0x04. When
+\fImbusd\fR does not receive a response from the MODBUS RTU or upstream MODBUS/TCP device
+(e.g. target controller is unreachable or timed out after \fB-W\fR milliseconds and \fB-N\fR retries),
+it returns a MODBUS/TCP packet with exception code 0x0B (Gateway Target Device Failed to Respond).
+.PP
+On Linux/Unix systems, binding to privileged local ports below 1024 (such as the standard MODBUS/TCP
+port \fB-P 502\fR) requires root privileges or the \fBCAP_NET_BIND_SERVICE\fR capability
+(e.g. via \fBsetcap 'cap_net_bind_service=+ep' /path/to/mbusd\fR or systemd
+\fBAmbientCapabilities=CAP_NET_BIND_SERVICE\fR). Unprivileged processes should bind to ports
+>= 1024 (e.g. \fB-P 5021\fR).
+.SH EXAMPLES
+.TP
+Start \fImbusd\fR as a MODBUS/TCP to MODBUS/RTU gateway on serial port \fI/dev/ttyUSB0\fR (9600 baud, 8N1) listening on \fI127.0.0.1:502\fR:
+.B mbusd -v 2 -L - -d -A 127.0.0.1 -P 502 -p /dev/ttyUSB0 -s 9600 -m 8N1
+.TP
+Start \fImbusd\fR as a serializing MODBUS/TCP to MODBUS/TCP proxy forwarding local requests on \fI127.0.0.1:502\fR to \fI10.0.0.1:502\fR:
+.B mbusd -v 2 -L - -d -A 127.0.0.1 -P 502 -p tcp://10.0.0.1:502
 .SH BUGS
 Please send bug reports to author.
 .SH AUTHORS
@@ -108,3 +165,4 @@ Victor Antonovich <v.antonovich@gmail.com>
 Andrew Denysenko <nitr0@seti.kr.ua>
 .SH LICENSE
 This program is distributed under BSD license. See LICENSE file in the installation directory for the full license text.
+

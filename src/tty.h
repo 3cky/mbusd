@@ -70,7 +70,7 @@
 /*
  * Maximum tty buffer size
  */
-#define TTY_BUFSIZE 256
+#define TTY_BUFSIZE 264
 
 /*
  * TRX control types
