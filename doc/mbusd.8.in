@@ -66,8 +66,9 @@ Read configuration from cfgfile.
 Specifies either a local serial port device name (e.g. \fI/dev/ttyUSB0\fR or \fIttyS0\fR)
 for MODBUS/RTU mode, or an upstream MODBUS/TCP target in the format
 \fBtcp://\fIhost\fR[:\fIport\fR]\fR (default port is 502 if omitted; both IPv4/IPv6
-addresses and DNS hostnames are supported). The same syntax is also accepted
-for the \fBdevice=\fR directive in \fIcfgfile\fR.
+addresses\(emwith brackets like \fBtcp://[::1]:502\fR when specifying a port\(emand DNS
+hostnames are supported). The same syntax is also accepted for the \fBdevice=\fR
+directive in \fIcfgfile\fR.
 .IP "\fB-s \fIspeed\fR"
 Specifies serial port speed (ignored in \fBtcp://\fR upstream mode).
 .IP "\fB-m \fImode\fR"

@@ -92,7 +92,7 @@ typedef struct
 extern cfg_t cfg;
 extern char cfg_err[];
 void cfg_init(void);
-void cfg_parse_device(const char *dev);
+int cfg_parse_device(const char *dev);
 int cfg_read_file(const char *filename);
 
 #endif /* _CFG_H */

@@ -88,26 +88,96 @@ cfg_init(void)
 }
 
 
-void
+static int
+parse_port_str(const char *pstr, unsigned short *out_port)
+{
+  char *endp = NULL;
+  unsigned long p;
+
+  if (!pstr || *pstr == '\0') return 0;
+  p = strtoul(pstr, &endp, 10);
+  if (*endp != '\0' || p == 0 || p > 65535) return 0;
+  *out_port = (unsigned short)p;
+  return 1;
+}
+
+int
 cfg_parse_device(const char *dev)
 {
   if (strncmp(dev, "tcp://", 6) == 0)
   {
     cfg.is_tcp_upstream = true;
+    cfg.upstream_port = 502;
     const char *hp = dev + 6;
-    const char *colon = strchr(hp, ':');
-    if (colon)
+
+    if (*hp == '[')
     {
-      size_t hlen = colon - hp;
+      /* IPv6 address in brackets: tcp://[2001:db8::1]:502 or tcp://[::1] */
+      const char *end_bracket = strchr(hp + 1, ']');
+      if (!end_bracket || end_bracket == hp + 1)
+      {
+        CFG_ERR("invalid IPv6 upstream address: %s", dev);
+        return 0;
+      }
+      size_t hlen = end_bracket - (hp + 1);
       if (hlen > INTBUFSIZE) hlen = INTBUFSIZE;
-      strncpy(cfg.upstream_host, hp, hlen);
+      strncpy(cfg.upstream_host, hp + 1, hlen);
       cfg.upstream_host[hlen] = '\0';
-      cfg.upstream_port = (unsigned short)strtoul(colon + 1, NULL, 10);
+
+      if (end_bracket[1] == ':')
+      {
+        if (!parse_port_str(end_bracket + 2, &cfg.upstream_port))
+        {
+          CFG_ERR("invalid upstream port in: %s", dev);
+          return 0;
+        }
+      }
+      else if (end_bracket[1] != '\0')
+      {
+        CFG_ERR("unexpected trailing characters in: %s", dev);
+        return 0;
+      }
     }
     else
     {
-      strncpy(cfg.upstream_host, hp, INTBUFSIZE);
-      cfg.upstream_port = 502;
+      const char *first_colon = strchr(hp, ':');
+      const char *last_colon = strrchr(hp, ':');
+
+      if (*hp == '\0')
+      {
+        CFG_ERR("missing upstream host in: %s", dev);
+        return 0;
+      }
+      else if (first_colon && first_colon != last_colon)
+      {
+        /* Unbracketed IPv6 address without port: tcp://2001:db8::1 */
+        strncpy(cfg.upstream_host, hp, INTBUFSIZE);
+        cfg.upstream_host[INTBUFSIZE] = '\0';
+      }
+      else if (first_colon)
+      {
+        /* IPv4 or hostname with port: tcp://10.0.0.1:502 */
+        size_t hlen = first_colon - hp;
+        if (hlen == 0)
+        {
+          CFG_ERR("missing upstream host in: %s", dev);
+          return 0;
+        }
+        if (hlen > INTBUFSIZE) hlen = INTBUFSIZE;
+        strncpy(cfg.upstream_host, hp, hlen);
+        cfg.upstream_host[hlen] = '\0';
+        if (!parse_port_str(first_colon + 1, &cfg.upstream_port))
+        {
+          CFG_ERR("invalid upstream port in: %s", dev);
+          return 0;
+        }
+      }
+      else
+      {
+        /* IPv4 or hostname without port */
+        strncpy(cfg.upstream_host, hp, INTBUFSIZE);
+        cfg.upstream_host[INTBUFSIZE] = '\0';
+      }
     }
   }
   else
@@ -123,6 +193,7 @@ cfg_parse_device(const char *dev)
       strncpy(cfg.ttyport, dev, INTBUFSIZE);
     }
   }
+  return 1;
 }
 
 int
@@ -130,7 +201,8 @@ cfg_handle_param(char *name, char *value)
 {
   if (CFG_NAME_MATCH("device"))
   {
-    cfg_parse_device(value);
+    if (!cfg_parse_device(value))
+      return 0;
   }
   else if (CFG_NAME_MATCH("speed"))
   {

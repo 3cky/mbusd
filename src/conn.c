@@ -167,13 +167,21 @@ upstream_ensure(void)
       upstream_retry_at.tv_sec++;
       upstream_retry_at.tv_usec -= 1000000;
     }
-    logw(1, "upstream tcp://%s:%u not reachable, next attempt in %ld ms",
-         cfg.upstream_host, (unsigned)cfg.upstream_port, upstream_backoff_ms);
+    if (strchr(cfg.upstream_host, ':'))
+      logw(1, "upstream tcp://[%s]:%u not reachable, next attempt in %ld ms",
+           cfg.upstream_host, (unsigned)cfg.upstream_port, upstream_backoff_ms);
+    else
+      logw(1, "upstream tcp://%s:%u not reachable, next attempt in %ld ms",
+           cfg.upstream_host, (unsigned)cfg.upstream_port, upstream_backoff_ms);
     return RC_ERR;
   }
   upstream_backoff_ms = 0;
-  logw(2, "connected to upstream tcp://%s:%u",
-       cfg.upstream_host, (unsigned)cfg.upstream_port);
+  if (strchr(cfg.upstream_host, ':'))
+    logw(2, "connected to upstream tcp://[%s]:%u",
+         cfg.upstream_host, (unsigned)cfg.upstream_port);
+  else
+    logw(2, "connected to upstream tcp://%s:%u",
+         cfg.upstream_host, (unsigned)cfg.upstream_port);
   return RC_OK;
 }
 

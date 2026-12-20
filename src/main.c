@@ -295,7 +295,11 @@ main(int argc, char *argv[])
         break;
 #endif
       case 'p':
-        cfg_parse_device(optarg);
+        if (!cfg_parse_device(optarg))
+        {
+          fprintf(stderr, "%s: %s\n", exename, cfg_err);
+          exit(EXIT_FAILURE);
+        }
         break;
       case 's':
         cfg.ttyspeed = strtoul(optarg, &end, 10);
