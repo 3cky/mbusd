@@ -108,7 +108,7 @@ usage(char *exename)
    "[-L logfile] [-v level] "
 #endif
    "[-c cfgfile] \n"
-   "             [-p device] [-s speed] [-m mode] [-e]"
+   "             [-p device|tcp://host[:port]] [-s speed] [-m mode] [-e] [-q] [-f filter] [-F file]"
 #ifdef HAVE_TIOCRS485
    " [-S]"
 #endif
@@ -135,6 +135,9 @@ usage(char *exename)
    "  -s speed   : set serial port speed (default is %d)\n"
    "  -m mode    : set serial port mode (default is %s)\n"
    "  -e         : discard local echo of transmitted RTU requests\n"
+   "  -q         : pad truncated 8..11 byte FC06/FC10 replies in tcp:// mode\n"
+   "  -f filter  : static register log filter (e.g. 0x5001 or 0x5000-0x6000)\n"
+   "  -F file    : dynamic live register log filter file (reloaded on change)\n"
 #ifdef HAVE_TIOCRS485
    "  -S         : enable Linux RS-485 support for given serial port device\n"
 #endif
@@ -193,7 +196,7 @@ main(int argc, char *argv[])
 
   /* command line argument list parsing */
   while ((rc = getopt(argc, argv,
-               "deh"
+               "dehq"
 #ifdef TRXCTL
                "try:Y:"
 #endif
@@ -203,7 +206,7 @@ main(int argc, char *argv[])
 #ifdef LOG
                "v:L:"
 #endif
-               "p:s:m:A:P:C:N:R:W:T:c:b")) != RC_ERR)
+               "p:s:m:A:P:C:N:R:W:T:c:f:F:b")) != RC_ERR)
   {
     switch (rc)
     {
@@ -214,6 +217,17 @@ main(int argc, char *argv[])
         break;
       case 'e':
         cfg.local_echo = true;
+        break;
+      case 'q':
+        cfg.tcp_short_write = true;
+        break;
+      case 'f':
+        strncpy(cfg.reg_filter, optarg, INTBUFSIZE);
+        cfg.reg_filter[INTBUFSIZE] = '\0';
+        break;
+      case 'F':
+        strncpy(cfg.reg_filter_file, optarg, INTBUFSIZE);
+        cfg.reg_filter_file[INTBUFSIZE] = '\0';
         break;
       case 'c':
         if ((err_line = cfg_read_file(optarg)) != 0)
@@ -291,13 +305,11 @@ main(int argc, char *argv[])
         break;
 #endif
       case 'p':
-        if (*optarg != '/')
-        { /* concatenate given port name with default
-             path to devices mountpoint */
-          strncpy(cfg.ttyport, "/dev/", INTBUFSIZE);
-          strncat(cfg.ttyport, optarg, INTBUFSIZE - strlen(cfg.ttyport));
+        if (!cfg_parse_device(optarg))
+        {
+          fprintf(stderr, "%s: %s\n", exename, cfg_err);
+          exit(EXIT_FAILURE);
         }
-        else strncpy(cfg.ttyport, optarg, INTBUFSIZE);
         break;
       case 's':
         cfg.ttyspeed = strtoul(optarg, &end, 10);

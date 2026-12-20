@@ -48,6 +48,12 @@ typedef struct
   /* log file name */
   char logname[INTBUFSIZE + 1];
 #endif
+  bool is_tcp_upstream;
+  char upstream_host[INTBUFSIZE + 1];
+  unsigned short upstream_port;
+  bool tcp_short_write;
+  char reg_filter[INTBUFSIZE + 1];
+  char reg_filter_file[INTBUFSIZE + 1];
   /* tty port name */
   char ttyport[INTBUFSIZE + 1];
   /* tty speed */
@@ -88,6 +94,7 @@ typedef struct
 extern cfg_t cfg;
 extern char cfg_err[];
 void cfg_init(void);
+int cfg_parse_device(const char *dev);
 int cfg_read_file(const char *filename);
 
 #endif /* _CFG_H */
